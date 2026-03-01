@@ -1,0 +1,22 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+env/
+
+# Environment / secrets
+.env
+*.env
+
+# Results / output
+results/
+
+# macOS
+.DS_Store
+
+# IDE
+.vscode/
+.idea/

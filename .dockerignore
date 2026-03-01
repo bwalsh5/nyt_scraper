@@ -1,0 +1,8 @@
+.env
+*.csv
+*.pyc
+__pycache__/
+.claude/
+Procfile
+runtime.txt
+fly.toml

@@ -1,0 +1,1081 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NYT Article Research Tool</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+  <style>
+    :root {
+      --nyt-black: #121212;
+      --nyt-rule:  #e2e0d9;
+    }
+
+    body {
+      background: #f5f5f0;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+      font-size: 15px;
+    }
+
+    /* ── Header ── */
+    .site-header {
+      background: var(--nyt-black);
+      padding: 1.1rem 0;
+      margin-bottom: 1.75rem;
+    }
+    .site-header h1 {
+      font-family: 'Georgia', 'Times New Roman', serif;
+      color: #fff;
+      font-size: 1.75rem;
+      letter-spacing: -.4px;
+      margin: 0;
+    }
+    .site-header .sub {
+      color: #888;
+      font-size: 0.82rem;
+      margin: .2rem 0 0;
+    }
+
+    /* ── Tabs ── */
+    .nav-tabs .nav-link        { color: #555; font-weight: 500; }
+    .nav-tabs .nav-link.active { color: var(--nyt-black); font-weight: 700; }
+
+    /* ── Cards ── */
+    .card { border: 1px solid #e0ddd6; border-radius: 8px; background: #fff; }
+
+    /* ── Progress ── */
+    .progress       { height: 22px; border-radius: 11px; background: #e9ecef; }
+    .progress-bar   {
+      border-radius: 11px;
+      font-size: .8rem;
+      font-weight: 600;
+      line-height: 22px;
+      transition: width .55s ease-in-out;
+    }
+
+    /* ── Stat boxes ── */
+    .stat-box       { background: #f8f9fa; border: 1px solid #e9ecef; border-radius: 6px; padding: .45rem .9rem; text-align: center; }
+    .stat-box .val  { font-size: 1.35rem; font-weight: 700; color: #0d6efd; line-height: 1.15; }
+    .stat-box .lbl  { font-size: .7rem; color: #666; text-transform: uppercase; letter-spacing: .4px; }
+    .stat-box.green .val { color: #198754; }
+
+    /* ── Status / ETA text ── */
+    .status-msg { font-size: .85rem; color: #444; min-height: 1.1em; }
+    .eta-text   { font-size: .82rem; color: #888; white-space: nowrap; }
+
+    /* ── Quick-preset buttons ── */
+    .preset-btn { font-size: .78rem; padding: 3px 9px; }
+
+    /* ── Month grid ── */
+    .month-grid {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 5px;
+    }
+    @media (min-width: 576px) {
+      .month-grid { grid-template-columns: repeat(12, 1fr); }
+    }
+    .month-cell {
+      padding: 5px 3px;
+      text-align: center;
+      border: 1.5px solid #dee2e6;
+      border-radius: 5px;
+      font-size: .78rem;
+      font-weight: 500;
+      cursor: pointer;
+      user-select: none;
+      transition: all .13s;
+      background: #fff;
+      color: #333;
+    }
+    .month-cell:hover:not(.disabled) { border-color: #0d6efd; color: #0d6efd; }
+    .month-cell.selected  { background: #0d6efd; border-color: #0d6efd; color: #fff; }
+    .month-cell.disabled  { opacity: .3; cursor: not-allowed; background: #f8f9fa; }
+
+    /* ── Results table ── */
+    .res-table          { font-size: .855rem; }
+    .res-table th       { white-space: nowrap; }
+    .res-table a        { color: inherit; text-decoration: none; }
+    .res-table a:hover  { color: #0d6efd; text-decoration: underline; }
+
+    /* ── API notice ── */
+    .api-notice {
+      font-size: .8rem;
+      background: #fffbea;
+      border: 1px solid #ffe082;
+      border-radius: 5px;
+      padding: .4rem .75rem;
+    }
+
+    /* ── Per-month log ── */
+    #aMonthLog {
+      font-size: .78rem;
+      font-family: monospace;
+      color: #555;
+      min-height: 1em;
+    }
+  </style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="container">
+    <h1>NYT Article Research Tool</h1>
+    <p class="sub">Search and export New York Times article data</p>
+  </div>
+</header>
+
+<div class="container pb-5">
+
+  <!-- Cookie settings -->
+  <div class="card shadow-sm mb-4">
+    <div class="card-body py-2 px-3">
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <span class="fw-semibold small text-nowrap">NYT Session Cookie</span>
+        <input type="password" id="nytCookie" class="form-control form-control-sm"
+               style="max-width:520px; font-family:monospace; font-size:.78rem;"
+               placeholder="Paste cookie string here to unlock full article text (optional)">
+        <span class="text-muted small text-nowrap">
+          Chrome: DevTools → Network → any nytimes.com request → Headers → copy <code>cookie:</code> value
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tabs -->
+  <ul class="nav nav-tabs mb-4" id="mainTabs" role="tablist">
+    <li class="nav-item" role="presentation">
+      <button class="nav-link active" data-bs-toggle="tab" data-bs-target="#searchPane"
+              type="button" role="tab">Article Search</button>
+    </li>
+    <li class="nav-item" role="presentation">
+      <button class="nav-link" data-bs-toggle="tab" data-bs-target="#archivePane"
+              type="button" role="tab">Archive Search</button>
+    </li>
+  </ul>
+
+  <div class="tab-content">
+
+    <!-- ══════════════════════════════════════════════════════ -->
+    <!--  ARTICLE SEARCH TAB                                    -->
+    <!-- ══════════════════════════════════════════════════════ -->
+    <div class="tab-pane fade show active" id="searchPane" role="tabpanel">
+
+      <div class="card shadow-sm mb-3">
+        <div class="card-body">
+          <h5 class="card-title mb-3">Article Search</h5>
+
+          <div class="api-notice mb-3">
+            <strong>Note:</strong> The NYT API returns article abstracts only.
+            Enable <em>Fetch full article text</em> below to scrape each article URL for the complete body.
+          </div>
+
+          <div class="mb-3">
+            <label class="form-label fw-semibold">Query</label>
+            <input type="text" id="sQuery" class="form-control form-control-lg"
+                   placeholder='e.g.  climate change   "artificial intelligence"   tariffs 2024'
+                   maxlength="500" autocomplete="off">
+            <div class="form-text">
+              Terms are ANDed. Wrap phrases in quotes for exact match.
+              Results sorted newest-first. Max 500 articles returned.
+            </div>
+          </div>
+
+          <div class="form-check mt-1 mb-1">
+            <input class="form-check-input" type="checkbox" id="sFullText" disabled>
+            <label class="form-check-label small" for="sFullText">
+              Fetch full article text
+              <span class="text-muted">(scrapes each URL after search — adds ~1–4 min for large result sets)</span>
+              <span id="sFullTextHint" class="text-warning ms-1 small">— paste a cookie above to enable</span>
+            </label>
+          </div>
+          <div class="form-check mb-3">
+            <input class="form-check-input" type="checkbox" id="sHeadlinesOnly">
+            <label class="form-check-label small" for="sHeadlinesOnly">
+              Headlines only
+              <span class="text-muted">(restrict search to article headlines — fewer but more precise results)</span>
+            </label>
+          </div>
+
+          <div class="mb-3">
+            <label class="form-label fw-semibold">Date Range</label>
+            <div class="mb-2 d-flex flex-wrap gap-1">
+              <span class="text-muted small align-self-center me-1">Quick:</span>
+              <button class="btn btn-outline-secondary preset-btn" onclick="setPreset(30)">30 days</button>
+              <button class="btn btn-outline-secondary preset-btn" onclick="setPreset(90)">3 months</button>
+              <button class="btn btn-outline-secondary preset-btn" onclick="setPreset(365)">1 year</button>
+              <button class="btn btn-outline-secondary preset-btn" onclick="setPreset(1825)">5 years</button>
+              <button class="btn btn-outline-secondary preset-btn" onclick="setPreset(0)">All time</button>
+            </div>
+            <div class="row g-2">
+              <div class="col-sm-6">
+                <label class="form-label small text-muted">Start date</label>
+                <input type="date" id="sBegin" class="form-control">
+              </div>
+              <div class="col-sm-6">
+                <label class="form-label small text-muted">End date</label>
+                <input type="date" id="sEnd" class="form-control">
+              </div>
+            </div>
+          </div>
+
+          <div class="d-flex gap-2">
+            <button id="sBtn"    class="btn btn-primary px-4"           onclick="startSearch()">Search</button>
+            <button id="sCxlBtn" class="btn btn-outline-secondary d-none" onclick="cancelSearch()">Cancel</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Progress -->
+      <div id="sProgCard" class="card shadow-sm mb-3 d-none">
+        <div class="card-body">
+          <div class="d-flex justify-content-between align-items-start mb-2">
+            <div>
+              <span class="badge bg-primary me-2" id="sStepBadge"></span>
+              <span class="status-msg d-inline" id="sStatus">Starting…</span>
+            </div>
+            <span class="eta-text ms-2" id="sETA"></span>
+          </div>
+          <div class="progress mb-3">
+            <div id="sBar" class="progress-bar progress-bar-striped progress-bar-animated bg-primary"
+                 role="progressbar" style="width:3%">3%</div>
+          </div>
+          <div class="row g-2">
+            <div class="col-4">
+              <div class="stat-box">
+                <div class="val" id="sFetched">0</div>
+                <div class="lbl">Fetched</div>
+              </div>
+            </div>
+            <div class="col-4">
+              <div class="stat-box">
+                <div class="val" id="sTotal">—</div>
+                <div class="lbl">Total hits</div>
+              </div>
+            </div>
+            <div class="col-4">
+              <div class="stat-box">
+                <div class="val" id="sPages">—</div>
+                <div class="lbl">Page</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Scrape Progress (Phase 2) -->
+      <div id="sScrapeCard" class="card shadow-sm mb-3 d-none">
+        <div class="card-body">
+          <div class="d-flex justify-content-between align-items-start mb-2">
+            <div>
+              <span class="badge me-2" style="background:#6f42c1">Step 2 of 2</span>
+              <span class="status-msg d-inline" id="sScrapeStatus">Fetching full article text…</span>
+            </div>
+            <span class="eta-text ms-2" id="sScrapeETA"></span>
+          </div>
+          <div class="progress mb-2">
+            <div id="sScrapeBar" class="progress-bar progress-bar-striped progress-bar-animated"
+                 style="background:#6f42c1;width:3%">3%</div>
+          </div>
+          <div class="text-muted small" id="sScrapeLog"></div>
+        </div>
+      </div>
+
+      <!-- Results -->
+      <div id="sResCard" class="card shadow-sm d-none">
+        <div class="card-body">
+          <div class="d-flex justify-content-between align-items-center mb-3">
+            <div>
+              <h6 class="mb-0">Results</h6>
+              <small class="text-muted" id="sResSummary"></small>
+            </div>
+            <button id="sDownloadBtn" class="btn btn-success" onclick="downloadCSV('s')">↓ Download CSV</button>
+          </div>
+          <div style="max-height:440px; overflow-y:auto;">
+            <table class="table table-sm table-hover res-table mb-0">
+              <thead class="table-dark" style="position:sticky;top:0;">
+                <tr>
+                  <th style="width:95px">Date</th>
+                  <th>Headline</th>
+                  <th style="width:125px">Section</th>
+                  <th style="width:155px">Byline</th>
+                </tr>
+              </thead>
+              <tbody id="sTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+    </div><!-- /searchPane -->
+
+
+    <!-- ══════════════════════════════════════════════════════ -->
+    <!--  ARCHIVE SEARCH TAB                                    -->
+    <!-- ══════════════════════════════════════════════════════ -->
+    <div class="tab-pane fade" id="archivePane" role="tabpanel">
+
+      <div class="card shadow-sm mb-3">
+        <div class="card-body">
+          <h5 class="card-title mb-1">Archive Search</h5>
+          <p class="text-muted small mb-3">
+            Downloads full monthly archives from NYT, then filters by your query locally.
+            Select up to 12 months. No article data is stored on the server.
+          </p>
+
+          <div class="mb-3">
+            <label class="form-label fw-semibold">Query</label>
+            <input type="text" id="aQuery" class="form-control form-control-lg"
+                   placeholder='e.g.  "Supreme Court" ruling   inflation federal reserve'
+                   maxlength="500" autocomplete="off">
+            <div class="form-text">
+              Quoted phrases + individual terms, all must appear (AND logic).
+              Searches headline, abstract, and lead paragraph.
+            </div>
+          </div>
+
+          <div class="form-check mt-1 mb-1">
+            <input class="form-check-input" type="checkbox" id="aFullText" disabled>
+            <label class="form-check-label small" for="aFullText">
+              Fetch full article text
+              <span class="text-muted">(scrapes each matched URL after filtering)</span>
+              <span id="aFullTextHint" class="text-warning ms-1 small">— paste a cookie above to enable</span>
+            </label>
+          </div>
+          <div class="form-check mb-3">
+            <input class="form-check-input" type="checkbox" id="aHeadlinesOnly">
+            <label class="form-check-label small" for="aHeadlinesOnly">
+              Headlines only
+              <span class="text-muted">(restrict matching to article headlines)</span>
+            </label>
+          </div>
+
+          <div class="mb-3">
+            <label class="form-label fw-semibold">
+              Select Months
+              <span class="badge bg-secondary ms-1" id="aMonthBadge">0</span>
+              <span id="aMonthWarn" class="ms-2 small text-warning fw-normal"></span>
+            </label>
+            <div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
+              <label class="form-label mb-0 small text-muted">Year:</label>
+              <select id="aYear" class="form-select form-select-sm" style="width:82px;"
+                      onchange="renderGrid()"></select>
+              <button class="btn btn-sm btn-outline-secondary" onclick="clearMonths()">Clear all</button>
+              <span id="aSelList" class="text-muted small"></span>
+            </div>
+            <div id="monthGrid" class="month-grid"></div>
+          </div>
+
+          <div class="d-flex gap-2">
+            <button id="aBtn"    class="btn btn-success px-4"            onclick="startArchive()">Search Archives</button>
+            <button id="aCxlBtn" class="btn btn-outline-secondary d-none"  onclick="cancelArchive()">Cancel</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Progress -->
+      <div id="aProgCard" class="card shadow-sm mb-3 d-none">
+        <div class="card-body">
+          <div class="d-flex justify-content-between align-items-start mb-2">
+            <div>
+              <span class="badge bg-success me-2" id="aStepBadge"></span>
+              <span class="status-msg d-inline" id="aStatus">Starting…</span>
+            </div>
+            <span class="eta-text ms-2" id="aETA"></span>
+          </div>
+          <div class="progress mb-3">
+            <div id="aBar" class="progress-bar progress-bar-striped progress-bar-animated bg-success"
+                 role="progressbar" style="width:3%">3%</div>
+          </div>
+          <div class="row g-2 mb-2">
+            <div class="col-4">
+              <div class="stat-box green">
+                <div class="val" id="aMatches">0</div>
+                <div class="lbl">Matches</div>
+              </div>
+            </div>
+            <div class="col-4">
+              <div class="stat-box">
+                <div class="val" id="aScanned">0</div>
+                <div class="lbl">Scanned</div>
+              </div>
+            </div>
+            <div class="col-4">
+              <div class="stat-box">
+                <div class="val" id="aMonthProgress">—</div>
+                <div class="lbl">Month</div>
+              </div>
+            </div>
+          </div>
+          <div id="aMonthLog"></div>
+        </div>
+      </div>
+
+      <!-- Scrape Progress (Phase 2) -->
+      <div id="aScrapeCard" class="card shadow-sm mb-3 d-none">
+        <div class="card-body">
+          <div class="d-flex justify-content-between align-items-start mb-2">
+            <div>
+              <span class="badge me-2" style="background:#6f42c1">Step 2 of 2</span>
+              <span class="status-msg d-inline" id="aScrapeStatus">Fetching full article text…</span>
+            </div>
+            <span class="eta-text ms-2" id="aScrapeETA"></span>
+          </div>
+          <div class="progress mb-2">
+            <div id="aScrapeBar" class="progress-bar progress-bar-striped progress-bar-animated"
+                 style="background:#6f42c1;width:3%">3%</div>
+          </div>
+          <div class="text-muted small" id="aScrapeLog"></div>
+        </div>
+      </div>
+
+      <!-- Results -->
+      <div id="aResCard" class="card shadow-sm d-none">
+        <div class="card-body">
+          <div class="d-flex justify-content-between align-items-center mb-3">
+            <div>
+              <h6 class="mb-0">Results</h6>
+              <small class="text-muted" id="aResSummary"></small>
+            </div>
+            <button id="aDownloadBtn" class="btn btn-success" onclick="downloadCSV('a')">↓ Download CSV</button>
+          </div>
+          <div style="max-height:440px; overflow-y:auto;">
+            <table class="table table-sm table-hover res-table mb-0">
+              <thead class="table-dark" style="position:sticky;top:0;">
+                <tr>
+                  <th style="width:95px">Date</th>
+                  <th>Headline</th>
+                  <th style="width:125px">Section</th>
+                  <th style="width:155px">Byline</th>
+                </tr>
+              </thead>
+              <tbody id="aTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+    </div><!-- /archivePane -->
+
+  </div><!-- /tab-content -->
+</div><!-- /container -->
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+// ══════════════════════════════════════════════════════════════
+//  STATE
+// ══════════════════════════════════════════════════════════════
+let sArticles = [];   // article search results
+let aArticles = [];   // archive search results
+let sSrc = null;      // (unused — search tab now uses polling)
+let aSrc = null;      // EventSource for archive search
+let sCancelled = false;  // cancel flag for search polling
+let sScrapeCtrl = null;  // AbortController for scraping (search tab)
+let aScrapeCtrl = null;  // AbortController for scraping (archive tab)
+let selectedMonths = new Set();
+let sCountdown = null;
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun',
+                'Jul','Aug','Sep','Oct','Nov','Dec'];
+const PAGE_DELAY = 6.2;
+
+// ══════════════════════════════════════════════════════════════
+//  INIT
+// ══════════════════════════════════════════════════════════════
+document.addEventListener('DOMContentLoaded', () => {
+  const today   = new Date();
+  const yearAgo = new Date(today);
+  yearAgo.setFullYear(today.getFullYear() - 1);
+  document.getElementById('sEnd').value   = isoDate(today);
+  document.getElementById('sBegin').value = isoDate(yearAgo);
+
+  const sel = document.getElementById('aYear');
+  for (let y = today.getFullYear(); y >= 1851; y--) {
+    const o = document.createElement('option');
+    o.value = o.textContent = y;
+    sel.appendChild(o);
+  }
+  renderGrid();
+
+  document.getElementById('sQuery').addEventListener('keydown', e => { if (e.key === 'Enter') startSearch(); });
+  document.getElementById('aQuery').addEventListener('keydown', e => { if (e.key === 'Enter') startArchive(); });
+
+  document.getElementById('nytCookie').addEventListener('input', updateFullTextState);
+  updateFullTextState();
+});
+
+function updateFullTextState() {
+  const hasCookie = document.getElementById('nytCookie').value.trim().length > 0;
+  ['s', 'a'].forEach(p => {
+    const cb   = document.getElementById(`${p}FullText`);
+    const hint = document.getElementById(`${p}FullTextHint`);
+    cb.disabled = !hasCookie;
+    if (!hasCookie) cb.checked = false;
+    if (hint) hint.style.display = hasCookie ? 'none' : '';
+  });
+}
+
+// ══════════════════════════════════════════════════════════════
+//  DATE PRESETS
+// ══════════════════════════════════════════════════════════════
+function setPreset(days) {
+  const today = new Date();
+  document.getElementById('sEnd').value = isoDate(today);
+  if (!days) {
+    document.getElementById('sBegin').value = '';
+  } else {
+    const start = new Date(today);
+    start.setDate(today.getDate() - days);
+    document.getElementById('sBegin').value = isoDate(start);
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+//  MONTH GRID
+// ══════════════════════════════════════════════════════════════
+function renderGrid() {
+  const year  = parseInt(document.getElementById('aYear').value);
+  const today = new Date();
+  const grid  = document.getElementById('monthGrid');
+  grid.innerHTML = '';
+
+  for (let m = 1; m <= 12; m++) {
+    const key    = `${year}-${String(m).padStart(2,'0')}`;
+    const future = year > today.getFullYear() ||
+                   (year === today.getFullYear() && m > today.getMonth() + 1);
+
+    const cell = document.createElement('div');
+    cell.className = 'month-cell'
+                   + (future ? ' disabled' : '')
+                   + (selectedMonths.has(key) ? ' selected' : '');
+    cell.textContent  = MONTHS[m - 1];
+    cell.dataset.key  = key;
+
+    if (!future) cell.addEventListener('click', () => toggleMonth(key, cell));
+    grid.appendChild(cell);
+  }
+}
+
+function toggleMonth(key, cell) {
+  if (selectedMonths.has(key)) {
+    selectedMonths.delete(key);
+    cell.classList.remove('selected');
+  } else {
+    if (selectedMonths.size >= 12) { alert('Maximum 12 months.'); return; }
+    selectedMonths.add(key);
+    cell.classList.add('selected');
+  }
+  updateMonthUI();
+}
+
+function clearMonths() {
+  selectedMonths.clear();
+  renderGrid();
+  updateMonthUI();
+}
+
+function updateMonthUI() {
+  const n = selectedMonths.size;
+  document.getElementById('aMonthBadge').textContent = n;
+  const warn = document.getElementById('aMonthWarn');
+  warn.textContent = n >= 6 ? `⚠ Large fetch — approx. ${Math.ceil(n * 8)}s` : '';
+  const sorted = [...selectedMonths].sort();
+  document.getElementById('aSelList').textContent =
+    n === 0 ? 'No months selected' : sorted.join('  ·  ');
+}
+
+// ══════════════════════════════════════════════════════════════
+//  ARTICLE SEARCH
+// ══════════════════════════════════════════════════════════════
+async function startSearch() {
+  const query = document.getElementById('sQuery').value.trim();
+  if (!query) { alert('Please enter a search query.'); return; }
+
+  sArticles   = [];
+  sCancelled  = false;
+  clearInterval(sCountdown);
+  if (sScrapeCtrl) { sScrapeCtrl.abort(); sScrapeCtrl = null; }
+  setUI('s', 'running');
+  show('sProgCard');
+  hide('sResCard');
+  hide('sScrapeCard');
+  clearEl('sTbody');
+  setBar('s', 3, false);
+  const totalSteps = document.getElementById('sFullText')?.checked ? 2 : 1;
+  setText('sStepBadge', `Step 1 of ${totalSteps}`);
+  setText('sStatus',  'Connecting…');
+  setText('sFetched', '0');
+  setText('sTotal',   '—');
+  setText('sPages',   '—');
+  setText('sETA',     '');
+
+  const begin         = document.getElementById('sBegin').value;
+  const end           = document.getElementById('sEnd').value;
+  const headlinesOnly = document.getElementById('sHeadlinesOnly')?.checked;
+  const base  = `/api/search/page?q=${enc(query)}`
+              + (begin         ? `&begin_date=${begin}` : '')
+              + (end           ? `&end_date=${end}`     : '')
+              + (headlinesOnly ? `&headlines_only=1`    : '');
+
+  try {
+    // ── Page 0: fetch metadata + first page ──────────────────
+    const r0 = await fetch(`${base}&page=0`);
+    if (sCancelled) return;
+    if (!r0.ok) {
+      const e = await r0.json().catch(() => ({}));
+      showErr('sStatus', e.error || `HTTP ${r0.status}`);
+      setUI('s', 'idle');
+      return;
+    }
+    const d0 = await r0.json();
+    if (sCancelled) return;
+
+    if (d0.total_hits === 0) {
+      setText('sStatus', 'No articles found.');
+      setUI('s', 'idle');
+      return;
+    }
+
+    const { total_hits, to_fetch, total_pages } = d0;
+    setText('sTotal',  fmt(total_hits));
+    setText('sPages',  `1 / ${total_pages}`);
+    setText('sStatus', `Found ${fmt(total_hits)} — fetching up to ${fmt(to_fetch)}…`);
+    sArticles.push(...d0.articles);
+    addRows('sTbody', d0.articles);
+    setText('sFetched', fmt(sArticles.length));
+    setBar('s', Math.min(sArticles.length / to_fetch * 100, 99), false);
+
+    // ── Pages 1..N-1 ─────────────────────────────────────────
+    for (let page = 1; page < total_pages; page++) {
+      if (sCancelled) return;
+
+      // Wait PAGE_DELAY with live countdown
+      const pagesLeft = total_pages - page;
+      await waitForNextPage(page, total_pages, pagesLeft * PAGE_DELAY);
+      if (sCancelled) return;
+
+      setText('sStatus', `Fetching page ${page + 1} of ${total_pages}…`);
+      const r = await fetch(`${base}&page=${page}`);
+      if (sCancelled) return;
+
+      if (r.status === 429) {
+        setText('sStatus', 'Rate limited — waiting 65s…');
+        await sleep(65000);
+        if (sCancelled) return;
+        page--;  // retry the same page
+        continue;
+      }
+      if (!r.ok) {
+        const e = await r.json().catch(() => ({}));
+        showErr('sStatus', e.error || `HTTP ${r.status}`);
+        break;
+      }
+
+      const d = await r.json();
+      if (sCancelled) return;
+      if (!d.articles?.length) break;
+
+      sArticles.push(...d.articles);
+      addRows('sTbody', d.articles);
+      setText('sFetched', fmt(sArticles.length));
+      setText('sPages',   `${page + 1} / ${total_pages}`);
+      setBar('s', Math.min(sArticles.length / to_fetch * 100, 99), false);
+      const etaLeft = (total_pages - page - 1) * PAGE_DELAY;
+      setText('sETA', etaLeft > 0 ? `~${fmtTime(Math.round(etaLeft))} remaining` : '');
+    }
+
+    if (!sCancelled) {
+      clearInterval(sCountdown);
+      finishSearch(sArticles.length, total_hits);
+    }
+
+  } catch (err) {
+    if (sCancelled) return;
+    clearInterval(sCountdown);
+    showErr('sStatus', `Network error: ${err.message}`);
+    setUI('s', 'idle');
+    if (sArticles.length > 0) {
+      setText('sResSummary', `${fmt(sArticles.length)} articles (interrupted)`);
+      show('sResCard');
+      document.getElementById('sDownloadBtn').disabled = false;
+    }
+  }
+}
+
+// Waits PAGE_DELAY seconds, updating the countdown status every 250ms.
+function waitForNextPage(page, totalPages, etaSeconds) {
+  return new Promise(resolve => {
+    const t0 = Date.now();
+    clearInterval(sCountdown);
+    sCountdown = setInterval(() => {
+      if (sCancelled) { clearInterval(sCountdown); resolve(); return; }
+      const elapsed = (Date.now() - t0) / 1000;
+      const nextIn  = Math.max(0, Math.ceil(PAGE_DELAY - elapsed));
+      const etaNow  = Math.max(0, etaSeconds - elapsed);
+      setText('sStatus', nextIn > 0
+        ? `Page ${page}/${totalPages} done — next in ${nextIn}s`
+        : `Fetching page ${page + 1}…`);
+      setText('sETA', etaNow > 0 ? `~${fmtTime(Math.ceil(etaNow))} remaining` : '');
+      if (elapsed >= PAGE_DELAY) { clearInterval(sCountdown); resolve(); }
+    }, 250);
+  });
+}
+
+function finishSearch(count, totalHits) {
+  setBar('s', 100, true);
+  setText('sStatus', `Phase 1 complete — ${fmt(count)} articles retrieved.`);
+  setText('sETA', '');
+  const note = totalHits > count ? ` (capped from ${fmt(totalHits)} total)` : '';
+  setText('sResSummary', `${fmt(count)} articles${note}`);
+
+  if (count > 0) {
+    show('sResCard');
+    const wantFullText = document.getElementById('sFullText')?.checked;
+    if (wantFullText) {
+      document.getElementById('sDownloadBtn').disabled = true;
+      runScraping('s');
+    }
+  }
+  setUI('s', 'idle');
+}
+
+function cancelSearch() {
+  sCancelled = true;
+  clearInterval(sCountdown);
+  if (sScrapeCtrl) { sScrapeCtrl.abort(); sScrapeCtrl = null; }
+  setBar('s', null, true);
+  setText('sStatus', 'Cancelled.');
+  setText('sETA', '');
+  setUI('s', 'idle');
+  if (sArticles.length > 0) {
+    setText('sResSummary', `${fmt(sArticles.length)} articles (cancelled)`);
+    show('sResCard');
+    document.getElementById('sDownloadBtn').disabled = false;
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+//  ARCHIVE SEARCH
+// ══════════════════════════════════════════════════════════════
+function startArchive() {
+  const query = document.getElementById('aQuery').value.trim();
+  if (!query)                    { alert('Please enter a search query.');  return; }
+  if (selectedMonths.size === 0) { alert('Please select at least one month.'); return; }
+
+  aArticles = [];
+  if (aScrapeCtrl) { aScrapeCtrl.abort(); aScrapeCtrl = null; }
+  setUI('a', 'running');
+  show('aProgCard');
+  hide('aResCard');
+  hide('aScrapeCard');
+  clearEl('aTbody');
+  setBar('a', 3, false);
+  const aTotalSteps = document.getElementById('aFullText')?.checked ? 2 : 1;
+  setText('aStepBadge', `Step 1 of ${aTotalSteps}`);
+  setText('aStatus',        'Connecting…');
+  setText('aMatches',       '0');
+  setText('aScanned',       '0');
+  setText('aMonthProgress', '—');
+  setText('aMonthLog',      '');
+  setText('aETA',           '');
+
+  const months         = [...selectedMonths].sort();
+  const headlinesOnlyA = document.getElementById('aHeadlinesOnly')?.checked;
+  const p = new URLSearchParams({ q: query });
+  months.forEach(m => p.append('months', m));
+  if (headlinesOnlyA) p.set('headlines_only', '1');
+
+  if (aSrc) aSrc.close();
+  aSrc = new EventSource(`/api/archive/stream?${p}`);
+
+  aSrc.addEventListener('start', e => {
+    const d = parse(e);
+    setText('aStatus', `Searching ${d.total_months} month${d.total_months !== 1 ? 's' : ''}…`);
+  });
+
+  aSrc.addEventListener('month_start', e => {
+    const d = parse(e);
+    setBar('a', d.progress, false);
+    setText('aStatus',        `Downloading ${d.month}  (${d.month_num} / ${d.total_months})…`);
+    setText('aMonthProgress', `${d.month_num} / ${d.total_months}`);
+    setText('aMonthLog',      `Fetching archive for ${d.month}…`);
+  });
+
+  aSrc.addEventListener('month_filtering', e => {
+    const d = parse(e);
+    setBar('a', d.progress, false);
+    setText('aStatus',   `Filtering ${fmt(d.total_in_month)} articles from ${d.month}…`);
+    setText('aScanned',  fmt(parseInt(document.getElementById('aScanned').textContent.replace(/,/g,'')) + d.total_in_month));
+    setText('aMonthLog', `Scanning ${fmt(d.total_in_month)} articles in ${d.month}…`);
+  });
+
+  aSrc.addEventListener('month_done', e => {
+    const d = parse(e);
+    aArticles.push(...d.articles);
+    setBar('a', d.progress, false);
+    setText('aMatches',  fmt(d.total_found));
+    setText('aStatus',   `${d.month}: ${d.found} match${d.found !== 1 ? 'es' : ''} in ${fmt(d.total_in_month)} articles`);
+    setText('aMonthLog', `✓ ${d.month}: ${d.found} match${d.found !== 1 ? 'es' : ''} / ${fmt(d.total_in_month)} articles`);
+    setText('aETA',      d.eta > 0 ? `~${fmtTime(d.eta)} remaining` : '');
+    if (d.articles.length > 0) addRows('aTbody', d.articles);
+  });
+
+  aSrc.addEventListener('month_error', e => { setText('aMonthLog', `⚠ ${parse(e).month}: ${parse(e).message}`); });
+  aSrc.addEventListener('status',      e => { setText('aStatus', parse(e).message); });
+
+  aSrc.addEventListener('done', e => {
+    const d = parse(e);
+    setBar('a', 100, true);
+    setText('aStatus', `Phase 1 complete — ${fmt(d.count)} matching articles found.`);
+    setText('aETA',    '');
+    setText('aResSummary', `${fmt(d.count)} matching articles`);
+
+    if (d.count > 0) {
+      show('aResCard');
+      const wantFullText = document.getElementById('aFullText')?.checked;
+      if (wantFullText) {
+        document.getElementById('aDownloadBtn').disabled = true;
+        runScraping('a');
+      }
+    }
+    setUI('a', 'idle');
+  });
+
+  aSrc.addEventListener('api_error', e => { showErr('aStatus', parse(e).message); setUI('a', 'idle'); });
+  aSrc.onerror = () => {
+    setUI('a', 'idle');
+    if (aArticles.length > 0) {
+      setText('aResSummary', `${fmt(aArticles.length)} articles (interrupted)`);
+      show('aResCard');
+      const wantFullText = document.getElementById('aFullText')?.checked;
+      if (wantFullText) {
+        document.getElementById('aDownloadBtn').disabled = true;
+        runScraping('a');
+      } else {
+        document.getElementById('aDownloadBtn').disabled = false;
+      }
+    } else {
+      showErr('aStatus', 'Connection interrupted.');
+    }
+  };
+}
+
+function cancelArchive() {
+  if (aSrc) { aSrc.close(); aSrc = null; }
+  if (aScrapeCtrl) { aScrapeCtrl.abort(); aScrapeCtrl = null; }
+  setBar('a', null, true);
+  setText('aStatus', 'Cancelled.');
+  setText('aETA', '');
+  setUI('a', 'idle');
+  if (aArticles.length > 0) {
+    setText('aResSummary', `${fmt(aArticles.length)} articles (cancelled)`);
+    show('aResCard');
+    document.getElementById('aDownloadBtn').disabled = false;
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+//  SCRAPING (Phase 2)
+// ══════════════════════════════════════════════════════════════
+async function runScraping(tab) {
+  const articles = tab === 's' ? sArticles : aArticles;
+  if (!articles.length) return;
+
+  const prefix = tab === 's' ? 's' : 'a';
+  const ctrl   = new AbortController();
+  if (tab === 's') sScrapeCtrl = ctrl; else aScrapeCtrl = ctrl;
+
+  // Reinit Phase-2 card
+  const bar = document.getElementById(`${prefix}ScrapeBar`);
+  bar.style.width = '3%';
+  bar.textContent = '3%';
+  bar.classList.add('progress-bar-animated', 'progress-bar-striped');
+  setText(`${prefix}ScrapeStatus`, `Fetching full text for ${fmt(articles.length)} articles…`);
+  setText(`${prefix}ScrapeETA`,    '');
+  setText(`${prefix}ScrapeLog`,    '');
+  show(`${prefix}ScrapeCard`);
+
+  // Build URL→article map for O(1) lookup
+  const byUrl = new Map(articles.map(a => [a.url, a]));
+  const startTime = Date.now();
+
+  try {
+    const resp = await fetch('/api/scrape', {
+      method:  'POST',
+      headers: {'Content-Type': 'application/json'},
+      body:    JSON.stringify({ urls: articles.map(a => a.url), cookie: document.getElementById('nytCookie')?.value.trim() || '' }),
+      signal:  ctrl.signal,
+    });
+
+    const reader  = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let   buf     = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop(); // keep incomplete line
+
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        let d;
+        try { d = JSON.parse(line); } catch { continue; }
+
+        if (d.done) { finishScraping(tab, d.total); return; }
+
+        // Attach text to article object in-place
+        const article = byUrl.get(d.url);
+        if (article) article.full_text = d.text;
+
+        // Update progress
+        const elapsed   = (Date.now() - startTime) / 1000;
+        const avgPerArt = elapsed / d.completed;
+        const eta       = Math.ceil((d.total - d.completed) * avgPerArt);
+
+        bar.style.width = `${Math.max(d.progress, 3)}%`;
+        bar.textContent = `${Math.round(d.progress)}%`;
+        setText(`${prefix}ScrapeStatus`,
+          `Fetching article text: ${fmt(d.completed)} / ${fmt(d.total)}`);
+        setText(`${prefix}ScrapeETA`,
+          eta > 2 ? `~${fmtTime(eta)} remaining` : '');
+        setText(`${prefix}ScrapeLog`,
+          d.text
+            ? `✓ Article ${fmt(d.completed)}: ${d.text.length.toLocaleString()} chars`
+            : `⚠ Article ${fmt(d.completed)}: no text retrieved`);
+      }
+    }
+    // Stream ended without done packet
+    finishScraping(tab, articles.length);
+
+  } catch (err) {
+    if (err.name === 'AbortError') return; // cancelled by user
+    setText(`${prefix}ScrapeStatus`,
+      'Full-text fetch interrupted — CSV available without full text.');
+    document.getElementById(`${prefix}DownloadBtn`).disabled = false;
+  }
+}
+
+function finishScraping(tab, total) {
+  const prefix  = tab === 's' ? 's' : 'a';
+  const articles = tab === 's' ? sArticles : aArticles;
+
+  const bar = document.getElementById(`${prefix}ScrapeBar`);
+  if (bar) {
+    bar.style.width = '100%';
+    bar.textContent = '100%';
+    bar.classList.remove('progress-bar-animated', 'progress-bar-striped');
+  }
+
+  const withText = articles.filter(a => a.full_text).length;
+  setText(`${prefix}ScrapeStatus`,
+    `Done — full text retrieved for ${fmt(withText)} of ${fmt(total)} articles.`);
+  setText(`${prefix}ScrapeETA`, '');
+
+  // Append note to results summary
+  const summaryEl = document.getElementById(`${prefix}ResSummary`);
+  if (summaryEl && withText > 0) {
+    summaryEl.textContent += ` · ${fmt(withText)} with full text`;
+  }
+
+  document.getElementById(`${prefix}DownloadBtn`).disabled = false;
+}
+
+// ══════════════════════════════════════════════════════════════
+//  CSV DOWNLOAD
+// ══════════════════════════════════════════════════════════════
+function downloadCSV(tab) {
+  const articles = tab === 's' ? sArticles : aArticles;
+  if (!articles.length) return;
+
+  const hasFullText = articles.some(a => a.full_text !== undefined);
+  const headers = [
+    'Headline', 'Abstract',
+    ...(hasFullText ? ['Full Text'] : []),
+    'Byline', 'Section', 'Publication Date', 'URL',
+  ];
+  const rows = articles.map(a => [
+    a.headline, a.abstract,
+    ...(hasFullText ? [a.full_text ?? ''] : []),
+    a.byline, a.section, a.pub_date, a.url,
+  ]);
+
+  const csv = [headers, ...rows]
+    .map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))
+    .join('\r\n');
+
+  const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
+  const url  = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href     = url;
+  link.download = `nyt_${tab === 's' ? 'search' : 'archive'}_${isoDate(new Date())}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+// ══════════════════════════════════════════════════════════════
+//  UI HELPERS
+// ══════════════════════════════════════════════════════════════
+function setUI(p, state) {
+  const btn = document.getElementById(`${p}Btn`);
+  const cxl = document.getElementById(`${p}CxlBtn`);
+  btn.disabled = state === 'running';
+  cxl.classList.toggle('d-none', state !== 'running');
+  if (state === 'idle' && p === 'a') {
+    if (aSrc) aSrc.close();
+    aSrc = null;
+  }
+}
+
+function setBar(p, pct, finish) {
+  const bar = document.getElementById(`${p}Bar`);
+  if (pct !== null) {
+    const v = Math.max(parseFloat(pct), 3);
+    bar.style.width   = `${v}%`;
+    bar.textContent   = `${Math.round(v)}%`;
+  }
+  if (finish) bar.classList.remove('progress-bar-animated', 'progress-bar-striped');
+}
+
+function addRows(tbodyId, articles) {
+  const tb = document.getElementById(tbodyId);
+  for (const a of articles) {
+    const tr = document.createElement('tr');
+    tr.innerHTML =
+      `<td class="text-nowrap text-muted">${esc(a.pub_date)}</td>` +
+      `<td><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.headline || '(no headline)')}</a></td>` +
+      `<td><small class="text-muted">${esc(a.section)}</small></td>` +
+      `<td><small class="text-muted">${esc((a.byline||'').replace(/^By\s+/i,''))}</small></td>`;
+    tb.appendChild(tr);
+  }
+}
+
+function setText(id, txt)  { const el = document.getElementById(id); if (el) el.textContent = txt; }
+function show(id)          { document.getElementById(id)?.classList.remove('d-none'); }
+function hide(id)          { document.getElementById(id)?.classList.add('d-none'); }
+function clearEl(id)       { const el = document.getElementById(id); if (el) el.innerHTML = ''; }
+function parse(e)          { return JSON.parse(e.data); }
+function enc(s)            { return encodeURIComponent(s); }
+function fmt(n)            { return Number(n).toLocaleString(); }
+function isoDate(d)        { return d.toISOString().split('T')[0]; }
+function fmtTime(s) {
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60), r = s % 60;
+  return r > 0 ? `${m}m ${r}s` : `${m}m`;
+}
+function esc(s) {
+  return String(s ?? '')
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+function showErr(statusId, msg) {
+  const el = document.getElementById(statusId);
+  if (el) el.innerHTML = `<span class="text-danger fw-semibold">Error: ${esc(msg)}</span>`;
+}
+</script>
+</body>
+</html>
