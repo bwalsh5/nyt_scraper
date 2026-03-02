@@ -173,10 +173,10 @@
           <div class="mb-3">
             <label class="form-label fw-semibold">Query</label>
             <input type="text" id="sQuery" class="form-control form-control-lg"
-                   placeholder='e.g.  climate change   "artificial intelligence"   tariffs 2024'
+                   placeholder='e.g.  trans -"trans-atlantic" -"trans-pacific"   "climate change" -policy'
                    maxlength="500" autocomplete="off">
             <div class="form-text">
-              Terms are ANDed. Wrap phrases in quotes for exact match.
+              Terms are ANDed. Quoted phrases for exact match. Prefix <code>-</code> to exclude: <code>-word</code> or <code>-"exact phrase"</code>.
               Results sorted newest-first. Max 500 articles returned.
             </div>
           </div>
@@ -210,12 +210,17 @@
             <div class="row g-2">
               <div class="col-sm-6">
                 <label class="form-label small text-muted">Start date</label>
-                <input type="date" id="sBegin" class="form-control">
+                <input type="date" id="sBegin" class="form-control" min="1851-01-01">
               </div>
               <div class="col-sm-6">
                 <label class="form-label small text-muted">End date</label>
                 <input type="date" id="sEnd" class="form-control">
               </div>
+            </div>
+            <div class="form-text mt-1">
+              Coverage: Jan 1, 1851 – present. Results are sorted <strong>newest-first</strong>, capped at 500 —
+              widening the date range reduces total hits but the 500 results you receive are always the most recent matches.
+              For comprehensive multi-year counts, use <strong>Archive Search</strong>.
             </div>
           </div>
 
@@ -326,10 +331,10 @@
           <div class="mb-3">
             <label class="form-label fw-semibold">Query</label>
             <input type="text" id="aQuery" class="form-control form-control-lg"
-                   placeholder='e.g.  "Supreme Court" ruling   inflation federal reserve'
+                   placeholder='e.g.  trans -"trans-atlantic" -"trans-pacific"   "Supreme Court" -opinion'
                    maxlength="500" autocomplete="off">
             <div class="form-text">
-              Quoted phrases + individual terms, all must appear (AND logic).
+              Quoted phrases + individual terms, all must appear (AND logic). Prefix <code>-</code> to exclude: <code>-word</code> or <code>-"exact phrase"</code>.
               Searches headline, abstract, and lead paragraph.
             </div>
           </div>
@@ -356,8 +361,19 @@
               <span class="badge bg-secondary ms-1" id="aMonthBadge">0</span>
               <span id="aMonthWarn" class="ms-2 small text-warning fw-normal"></span>
             </label>
+
+            <!-- Year-range quick-select -->
             <div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
-              <label class="form-label mb-0 small text-muted">Year:</label>
+              <span class="small text-muted text-nowrap">Add range:</span>
+              <select id="aFromYear" class="form-select form-select-sm" style="width:82px;"></select>
+              <span class="small text-muted">–</span>
+              <select id="aToYear"   class="form-select form-select-sm" style="width:82px;"></select>
+              <button class="btn btn-sm btn-outline-primary" onclick="addYearRange()">Add all months</button>
+            </div>
+
+            <!-- Individual month picker -->
+            <div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
+              <label class="form-label mb-0 small text-muted">Pick by month:</label>
               <select id="aYear" class="form-select form-select-sm" style="width:82px;"
                       onchange="renderGrid()"></select>
               <button class="btn btn-sm btn-outline-secondary" onclick="clearMonths()">Clear all</button>
@@ -472,6 +488,14 @@ let aSrc = null;      // EventSource for archive search
 let sCancelled = false;  // cancel flag for search polling
 let sScrapeCtrl = null;  // AbortController for scraping (search tab)
 let aScrapeCtrl = null;  // AbortController for scraping (archive tab)
+let sScrapeQueue = [];   // articles pending scrape (search tab)
+let aScrapeQueue = [];   // articles pending scrape (archive tab)
+let sApiDone = false;    // true when search API loop finishes
+let aApiDone = false;    // true when archive SSE stream finishes
+let sScrapeTotal = 0;    // total articles enqueued for scraping (search)
+let aScrapeTotal = 0;    // total articles enqueued for scraping (archive)
+let sScrapeCompleted = 0;  // articles scraped so far (search)
+let aScrapeCompleted = 0;  // articles scraped so far (archive)
 let selectedMonths = new Set();
 let sCountdown = null;
 
@@ -491,12 +515,15 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('sEnd').value   = isoDate(today);
   document.getElementById('sBegin').value = isoDate(yearAgo);
 
-  const sel = document.getElementById('aYear');
-  for (let y = today.getFullYear(); y >= 1851; y--) {
-    const o = document.createElement('option');
-    o.value = o.textContent = y;
-    sel.appendChild(o);
-  }
+  ['aYear', 'aFromYear', 'aToYear'].forEach(id => {
+    const sel = document.getElementById(id);
+    for (let y = today.getFullYear(); y >= 1851; y--) {
+      const o = document.createElement('option');
+      o.value = o.textContent = y;
+      sel.appendChild(o);
+    }
+  });
+  document.getElementById('aFromYear').value = today.getFullYear() - 5;
   renderGrid();
 
   document.getElementById('sQuery').addEventListener('keydown', e => { if (e.key === 'Enter') startSearch(); });
@@ -563,10 +590,26 @@ function toggleMonth(key, cell) {
     selectedMonths.delete(key);
     cell.classList.remove('selected');
   } else {
-    if (selectedMonths.size >= 12) { alert('Maximum 12 months.'); return; }
     selectedMonths.add(key);
     cell.classList.add('selected');
   }
+  updateMonthUI();
+}
+
+function addYearRange() {
+  const fromYear = parseInt(document.getElementById('aFromYear').value);
+  const toYear   = parseInt(document.getElementById('aToYear').value);
+  if (fromYear > toYear) { alert('Start year must be ≤ end year.'); return; }
+  const today    = new Date();
+  const curYear  = today.getFullYear();
+  const curMonth = today.getMonth() + 1;
+  for (let y = fromYear; y <= toYear; y++) {
+    const maxM = y === curYear ? curMonth : 12;
+    for (let m = 1; m <= maxM; m++) {
+      selectedMonths.add(`${y}-${String(m).padStart(2, '0')}`);
+    }
+  }
+  renderGrid();
   updateMonthUI();
 }
 
@@ -580,10 +623,18 @@ function updateMonthUI() {
   const n = selectedMonths.size;
   document.getElementById('aMonthBadge').textContent = n;
   const warn = document.getElementById('aMonthWarn');
-  warn.textContent = n >= 6 ? `⚠ Large fetch — approx. ${Math.ceil(n * 8)}s` : '';
+  if (n >= 6) {
+    const secs = Math.ceil(n * 8);
+    const est  = secs >= 60 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${secs}s`;
+    warn.textContent = `⚠ approx. ${est}`;
+  } else {
+    warn.textContent = '';
+  }
   const sorted = [...selectedMonths].sort();
   document.getElementById('aSelList').textContent =
-    n === 0 ? 'No months selected' : sorted.join('  ·  ');
+    n === 0 ? 'No months selected'
+    : n <= 6  ? sorted.join('  ·  ')
+    : `${sorted[0]} – ${sorted[sorted.length - 1]} (${n} months)`;
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -597,19 +648,42 @@ async function startSearch() {
   sCancelled  = false;
   clearInterval(sCountdown);
   if (sScrapeCtrl) { sScrapeCtrl.abort(); sScrapeCtrl = null; }
+
+  // Reset per-run scrape state
+  sScrapeQueue = [];
+  sApiDone = false;
+  sScrapeTotal = 0;
+  sScrapeCompleted = 0;
+
+  const wantFullText = document.getElementById('sFullText')?.checked;
+  const cookie       = document.getElementById('nytCookie')?.value.trim() || '';
+
   setUI('s', 'running');
   show('sProgCard');
   hide('sResCard');
-  hide('sScrapeCard');
   clearEl('sTbody');
   setBar('s', 3, false);
-  const totalSteps = document.getElementById('sFullText')?.checked ? 2 : 1;
-  setText('sStepBadge', `Step 1 of ${totalSteps}`);
+  setText('sStepBadge', `Step 1 of ${wantFullText ? 2 : 1}`);
   setText('sStatus',  'Connecting…');
   setText('sFetched', '0');
   setText('sTotal',   '—');
   setText('sPages',   '—');
   setText('sETA',     '');
+
+  if (wantFullText) {
+    // Show scrape card immediately alongside Phase 1
+    const bar = document.getElementById('sScrapeBar');
+    bar.style.width = '3%';
+    bar.textContent = '3%';
+    bar.classList.add('progress-bar-animated', 'progress-bar-striped');
+    setText('sScrapeStatus', 'Waiting for first articles…');
+    setText('sScrapeETA', '');
+    setText('sScrapeLog', '');
+    show('sScrapeCard');
+    document.getElementById('sDownloadBtn').disabled = true;
+  } else {
+    hide('sScrapeCard');
+  }
 
   const begin         = document.getElementById('sBegin').value;
   const end           = document.getElementById('sEnd').value;
@@ -641,17 +715,18 @@ async function startSearch() {
     const { total_hits, to_fetch, total_pages } = d0;
     setText('sTotal',  fmt(total_hits));
     setText('sPages',  `1 / ${total_pages}`);
-    setText('sStatus', `Found ${fmt(total_hits)} — fetching up to ${fmt(to_fetch)}…`);
+    const scanNote = headlinesOnly ? ' (scanning for headline matches…)' : `— fetching up to ${fmt(to_fetch)}`;
+    setText('sStatus', `Found ${fmt(total_hits)} ${scanNote}`);
     sArticles.push(...d0.articles);
     addRows('sTbody', d0.articles);
     setText('sFetched', fmt(sArticles.length));
-    setBar('s', Math.min(sArticles.length / to_fetch * 100, 99), false);
+    setBar('s', Math.min(1 / total_pages * 100, 99), false);
+    if (wantFullText) enqueueScrape('s', d0.articles, cookie);
 
     // ── Pages 1..N-1 ─────────────────────────────────────────
     for (let page = 1; page < total_pages; page++) {
       if (sCancelled) return;
 
-      // Wait PAGE_DELAY with live countdown
       const pagesLeft = total_pages - page;
       await waitForNextPage(page, total_pages, pagesLeft * PAGE_DELAY);
       if (sCancelled) return;
@@ -675,31 +750,37 @@ async function startSearch() {
 
       const d = await r.json();
       if (sCancelled) return;
-      if (!d.articles?.length) break;
+      if (!d.raw_count) break;  // API returned no docs — truly exhausted
 
-      sArticles.push(...d.articles);
-      addRows('sTbody', d.articles);
-      setText('sFetched', fmt(sArticles.length));
+      if (d.articles?.length) {
+        sArticles.push(...d.articles);
+        addRows('sTbody', d.articles);
+        setText('sFetched', fmt(sArticles.length));
+        if (wantFullText) enqueueScrape('s', d.articles, cookie);
+      }
       setText('sPages',   `${page + 1} / ${total_pages}`);
-      setBar('s', Math.min(sArticles.length / to_fetch * 100, 99), false);
+      setBar('s', Math.min((page + 1) / total_pages * 100, 99), false);
       const etaLeft = (total_pages - page - 1) * PAGE_DELAY;
       setText('sETA', etaLeft > 0 ? `~${fmtTime(Math.round(etaLeft))} remaining` : '');
+      if (headlinesOnly) setText('sStatus', `Scanned ${page + 1}/${total_pages} pages — ${fmt(sArticles.length)} headline matches so far…`);
     }
 
     if (!sCancelled) {
       clearInterval(sCountdown);
+      sApiDone = true;
       finishSearch(sArticles.length, total_hits);
     }
 
   } catch (err) {
     if (sCancelled) return;
     clearInterval(sCountdown);
+    sApiDone = true;  // unblock scrape worker so it can drain and exit
     showErr('sStatus', `Network error: ${err.message}`);
     setUI('s', 'idle');
     if (sArticles.length > 0) {
       setText('sResSummary', `${fmt(sArticles.length)} articles (interrupted)`);
       show('sResCard');
-      document.getElementById('sDownloadBtn').disabled = false;
+      if (!wantFullText) document.getElementById('sDownloadBtn').disabled = false;
     }
   }
 }
@@ -733,10 +814,10 @@ function finishSearch(count, totalHits) {
   if (count > 0) {
     show('sResCard');
     const wantFullText = document.getElementById('sFullText')?.checked;
-    if (wantFullText) {
-      document.getElementById('sDownloadBtn').disabled = true;
-      runScraping('s');
+    if (!wantFullText) {
+      document.getElementById('sDownloadBtn').disabled = false;
     }
+    // If wantFullText, download stays disabled until scrape worker calls finishScraping
   }
   setUI('s', 'idle');
 }
@@ -766,20 +847,42 @@ function startArchive() {
 
   aArticles = [];
   if (aScrapeCtrl) { aScrapeCtrl.abort(); aScrapeCtrl = null; }
+
+  // Reset per-run scrape state
+  aScrapeQueue = [];
+  aApiDone = false;
+  aScrapeTotal = 0;
+  aScrapeCompleted = 0;
+
+  const wantFullText = document.getElementById('aFullText')?.checked;
+  const cookie       = document.getElementById('nytCookie')?.value.trim() || '';
+
   setUI('a', 'running');
   show('aProgCard');
   hide('aResCard');
-  hide('aScrapeCard');
   clearEl('aTbody');
   setBar('a', 3, false);
-  const aTotalSteps = document.getElementById('aFullText')?.checked ? 2 : 1;
-  setText('aStepBadge', `Step 1 of ${aTotalSteps}`);
+  setText('aStepBadge', `Step 1 of ${wantFullText ? 2 : 1}`);
   setText('aStatus',        'Connecting…');
   setText('aMatches',       '0');
   setText('aScanned',       '0');
   setText('aMonthProgress', '—');
   setText('aMonthLog',      '');
   setText('aETA',           '');
+
+  if (wantFullText) {
+    const bar = document.getElementById('aScrapeBar');
+    bar.style.width = '3%';
+    bar.textContent = '3%';
+    bar.classList.add('progress-bar-animated', 'progress-bar-striped');
+    setText('aScrapeStatus', 'Waiting for first articles…');
+    setText('aScrapeETA', '');
+    setText('aScrapeLog', '');
+    show('aScrapeCard');
+    document.getElementById('aDownloadBtn').disabled = true;
+  } else {
+    hide('aScrapeCard');
+  }
 
   const months         = [...selectedMonths].sort();
   const headlinesOnlyA = document.getElementById('aHeadlinesOnly')?.checked;
@@ -819,7 +922,10 @@ function startArchive() {
     setText('aStatus',   `${d.month}: ${d.found} match${d.found !== 1 ? 'es' : ''} in ${fmt(d.total_in_month)} articles`);
     setText('aMonthLog', `✓ ${d.month}: ${d.found} match${d.found !== 1 ? 'es' : ''} / ${fmt(d.total_in_month)} articles`);
     setText('aETA',      d.eta > 0 ? `~${fmtTime(d.eta)} remaining` : '');
-    if (d.articles.length > 0) addRows('aTbody', d.articles);
+    if (d.articles.length > 0) {
+      addRows('aTbody', d.articles);
+      if (wantFullText) enqueueScrape('a', d.articles, cookie);
+    }
   });
 
   aSrc.addEventListener('month_error', e => { setText('aMonthLog', `⚠ ${parse(e).month}: ${parse(e).message}`); });
@@ -827,6 +933,7 @@ function startArchive() {
 
   aSrc.addEventListener('done', e => {
     const d = parse(e);
+    aApiDone = true;
     setBar('a', 100, true);
     setText('aStatus', `Phase 1 complete — ${fmt(d.count)} matching articles found.`);
     setText('aETA',    '');
@@ -834,26 +941,22 @@ function startArchive() {
 
     if (d.count > 0) {
       show('aResCard');
-      const wantFullText = document.getElementById('aFullText')?.checked;
-      if (wantFullText) {
-        document.getElementById('aDownloadBtn').disabled = true;
-        runScraping('a');
+      if (!wantFullText) {
+        document.getElementById('aDownloadBtn').disabled = false;
       }
+      // If wantFullText, download stays disabled until scrape worker calls finishScraping
     }
     setUI('a', 'idle');
   });
 
   aSrc.addEventListener('api_error', e => { showErr('aStatus', parse(e).message); setUI('a', 'idle'); });
   aSrc.onerror = () => {
+    aApiDone = true;  // unblock scrape worker so it can drain and exit
     setUI('a', 'idle');
     if (aArticles.length > 0) {
       setText('aResSummary', `${fmt(aArticles.length)} articles (interrupted)`);
       show('aResCard');
-      const wantFullText = document.getElementById('aFullText')?.checked;
-      if (wantFullText) {
-        document.getElementById('aDownloadBtn').disabled = true;
-        runScraping('a');
-      } else {
+      if (!wantFullText) {
         document.getElementById('aDownloadBtn').disabled = false;
       }
     } else {
@@ -877,86 +980,116 @@ function cancelArchive() {
 }
 
 // ══════════════════════════════════════════════════════════════
-//  SCRAPING (Phase 2)
+//  SCRAPING (Phase 2) — queue-based, runs in parallel with API
 // ══════════════════════════════════════════════════════════════
-async function runScraping(tab) {
-  const articles = tab === 's' ? sArticles : aArticles;
-  if (!articles.length) return;
 
-  const prefix = tab === 's' ? 's' : 'a';
-  const ctrl   = new AbortController();
-  if (tab === 's') sScrapeCtrl = ctrl; else aScrapeCtrl = ctrl;
+// Add articles to the per-tab scrape queue; starts the worker on first call.
+function enqueueScrape(tab, articles, cookie) {
+  const queue = tab === 's' ? sScrapeQueue : aScrapeQueue;
+  queue.push(...articles);
+  if (tab === 's') {
+    sScrapeTotal += articles.length;
+    if (!sScrapeCtrl) {
+      const ctrl = new AbortController();
+      sScrapeCtrl = ctrl;
+      runScrapeWorker('s', cookie, ctrl.signal);
+    }
+  } else {
+    aScrapeTotal += articles.length;
+    if (!aScrapeCtrl) {
+      const ctrl = new AbortController();
+      aScrapeCtrl = ctrl;
+      runScrapeWorker('a', cookie, ctrl.signal);
+    }
+  }
+}
 
-  // Reinit Phase-2 card
-  const bar = document.getElementById(`${prefix}ScrapeBar`);
-  bar.style.width = '3%';
-  bar.textContent = '3%';
-  bar.classList.add('progress-bar-animated', 'progress-bar-striped');
-  setText(`${prefix}ScrapeStatus`, `Fetching full text for ${fmt(articles.length)} articles…`);
-  setText(`${prefix}ScrapeETA`,    '');
-  setText(`${prefix}ScrapeLog`,    '');
-  show(`${prefix}ScrapeCard`);
-
-  // Build URL→article map for O(1) lookup
-  const byUrl = new Map(articles.map(a => [a.url, a]));
+// Drains the scrape queue in rolling batches while the API loop is still running.
+async function runScrapeWorker(tab, cookie, signal) {
+  const prefix    = tab === 's' ? 's' : 'a';
+  const queue     = tab === 's' ? sScrapeQueue : aScrapeQueue;
   const startTime = Date.now();
 
   try {
-    const resp = await fetch('/api/scrape', {
-      method:  'POST',
-      headers: {'Content-Type': 'application/json'},
-      body:    JSON.stringify({ urls: articles.map(a => a.url), cookie: document.getElementById('nytCookie')?.value.trim() || '' }),
-      signal:  ctrl.signal,
-    });
-
-    const reader  = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let   buf     = '';
-
     while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
+      if (signal.aborted) return;
 
-      buf += decoder.decode(value, { stream: true });
-      const lines = buf.split('\n');
-      buf = lines.pop(); // keep incomplete line
-
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        let d;
-        try { d = JSON.parse(line); } catch { continue; }
-
-        if (d.done) { finishScraping(tab, d.total); return; }
-
-        // Attach text to article object in-place
-        const article = byUrl.get(d.url);
-        if (article) article.full_text = d.text;
-
-        // Update progress
-        const elapsed   = (Date.now() - startTime) / 1000;
-        const avgPerArt = elapsed / d.completed;
-        const eta       = Math.ceil((d.total - d.completed) * avgPerArt);
-
-        bar.style.width = `${Math.max(d.progress, 3)}%`;
-        bar.textContent = `${Math.round(d.progress)}%`;
-        setText(`${prefix}ScrapeStatus`,
-          `Fetching article text: ${fmt(d.completed)} / ${fmt(d.total)}`);
-        setText(`${prefix}ScrapeETA`,
-          eta > 2 ? `~${fmtTime(eta)} remaining` : '');
-        setText(`${prefix}ScrapeLog`,
-          d.text
-            ? `✓ Article ${fmt(d.completed)}: ${d.text.length.toLocaleString()} chars`
-            : `⚠ Article ${fmt(d.completed)}: no text retrieved`);
+      if (queue.length === 0) {
+        const apiDone = tab === 's' ? sApiDone : aApiDone;
+        if (apiDone) break;          // no more articles coming — we're done
+        await sleep(200);
+        continue;
       }
+
+      // Take everything currently in the queue as one batch
+      const batch      = queue.splice(0);
+      const batchByUrl = new Map(batch.map(a => [a.url, a]));
+
+      const resp = await fetch('/api/scrape', {
+        method:  'POST',
+        headers: {'Content-Type': 'application/json'},
+        body:    JSON.stringify({ urls: batch.map(a => a.url), cookie }),
+        signal,
+      });
+
+      const reader  = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let   buf     = '';
+      let   batchDone = false;
+
+      while (!batchDone) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop();
+
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          let d;
+          try { d = JSON.parse(line); } catch { continue; }
+          if (d.done) { batchDone = true; break; }
+
+          const article = batchByUrl.get(d.url);
+          if (article) article.full_text = d.text;
+
+          if (tab === 's') sScrapeCompleted++; else aScrapeCompleted++;
+          const completed = tab === 's' ? sScrapeCompleted : aScrapeCompleted;
+          const total     = tab === 's' ? sScrapeTotal     : aScrapeTotal;
+          const pct       = total > 0 ? Math.max(Math.round(completed / total * 100), 3) : 3;
+
+          const bar = document.getElementById(`${prefix}ScrapeBar`);
+          if (bar) { bar.style.width = `${pct}%`; bar.textContent = `${pct}%`; }
+
+          const elapsed   = (Date.now() - startTime) / 1000;
+          const avgPerArt = completed > 0 ? elapsed / completed : 5;
+          const eta       = Math.ceil((total - completed) * avgPerArt);
+
+          setText(`${prefix}ScrapeStatus`,
+            `Fetching article text: ${fmt(completed)} / ${fmt(total)}`);
+          setText(`${prefix}ScrapeETA`,
+            eta > 2 ? `~${fmtTime(eta)} remaining` : '');
+          setText(`${prefix}ScrapeLog`,
+            d.text
+              ? `✓ Article ${fmt(completed)}: ${d.text.length.toLocaleString()} chars`
+              : `⚠ Article ${fmt(completed)}: no text retrieved`);
+        }
+      }
+      // Any URLs that arrived from new API pages while this batch ran are still in queue
     }
-    // Stream ended without done packet
-    finishScraping(tab, articles.length);
+
+    // All batches done
+    const completed = tab === 's' ? sScrapeCompleted : aScrapeCompleted;
+    if (tab === 's') sScrapeCtrl = null; else aScrapeCtrl = null;
+    finishScraping(tab, completed);
 
   } catch (err) {
-    if (err.name === 'AbortError') return; // cancelled by user
+    if (err.name === 'AbortError') return;   // cancelled by user
     setText(`${prefix}ScrapeStatus`,
       'Full-text fetch interrupted — CSV available without full text.');
     document.getElementById(`${prefix}DownloadBtn`).disabled = false;
+    if (tab === 's') sScrapeCtrl = null; else aScrapeCtrl = null;
   }
 }
 
