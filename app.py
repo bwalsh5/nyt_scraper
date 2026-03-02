@@ -53,16 +53,34 @@ def extract_article(doc: dict) -> dict:
 
 
 def parse_query(query: str):
-    """Return (terms, phrases) for AND-logic full-text matching."""
-    phrases  = [p.lower() for p in re.findall(r'"([^"]+)"', query)]
-    remainder = re.sub(r'"[^"]+"', '', query)
-    terms    = [t.lower() for t in remainder.split() if t]
-    return terms, phrases
+    """Return (terms, phrases, excl_terms, excl_phrases) for AND-logic matching.
+
+    Syntax:
+      word          – must contain word
+      "exact phrase" – must contain exact phrase
+      -word         – must NOT contain word
+      -"exact phrase" – must NOT contain phrase
+    """
+    # Extract -"phrase" exclusions first so they don't bleed into phrase inclusions
+    excl_phrases = [p.lower() for p in re.findall(r'-"([^"]+)"', query)]
+    remainder    = re.sub(r'-"[^"]+"', '', query)
+    # Remaining quoted strings are inclusion phrases
+    phrases      = [p.lower() for p in re.findall(r'"([^"]+)"', remainder)]
+    remainder    = re.sub(r'"[^"]+"', '', remainder)
+    # Bare tokens: -word = exclusion, word = inclusion
+    excl_terms, terms = [], []
+    for t in remainder.split():
+        if t.startswith('-') and len(t) > 1:
+            excl_terms.append(t[1:].lower())
+        elif t:
+            terms.append(t.lower())
+    return terms, phrases, excl_terms, excl_phrases
 
 
 def doc_matches(doc: dict, terms: list, phrases: list,
+                excl_terms: list = None, excl_phrases: list = None,
                 headlines_only: bool = False) -> bool:
-    if not terms and not phrases:
+    if not terms and not phrases and not excl_terms and not excl_phrases:
         return True
     headline = ''
     if isinstance(doc.get('headline'), dict):
@@ -75,7 +93,14 @@ def doc_matches(doc: dict, terms: list, phrases: list,
             doc.get('abstract') or '',
             doc.get('snippet')  or '',
         ]).lower()
-    return all(t in text for t in terms) and all(p in text for p in phrases)
+    excl_terms   = excl_terms   or []
+    excl_phrases = excl_phrases or []
+    return (
+        all(t in text for t in terms)    and
+        all(p in text for p in phrases)  and
+        not any(t in text for t in excl_terms)   and
+        not any(p in text for p in excl_phrases)
+    )
 
 
 async def keepalive_sleep(seconds: float):
@@ -456,8 +481,17 @@ async def search_page():
     if not API_KEY:
         return {'error': 'no_api_key'}, 500
 
+    # Parse query upfront so we can build the right API query for headlines-only mode.
+    # For headlines-only, strip exclusions from the API call — the API applies them
+    # article-wide (too aggressive); doc_matches will enforce them at headline level.
+    terms, phrases, excl_terms, excl_phrases = parse_query(query)
+    if headlines_only:
+        api_query = ' '.join([f'"{p}"' for p in phrases] + terms) or query
+    else:
+        api_query = query
+
     params = {
-        'q':       query,
+        'q':       api_query,
         'page':    page_num,
         'sort':    'newest',
         'api-key': API_KEY,
@@ -489,12 +523,15 @@ async def search_page():
                 return {'error': str(errors)}, 502
 
             response = data.get('response') or {}
-            docs     = response.get('docs') or []
+            all_docs = response.get('docs') or []
             if headlines_only:
-                terms, phrases = parse_query(query)
-                docs = [d for d in docs if doc_matches(d, terms, phrases, headlines_only=True)]
+                docs = [d for d in all_docs
+                        if doc_matches(d, terms, phrases, excl_terms, excl_phrases,
+                                       headlines_only=True)]
+            else:
+                docs = all_docs
             articles = [extract_article(d) for d in docs]
-            result   = {'articles': articles, 'page': page_num}
+            result   = {'articles': articles, 'page': page_num, 'raw_count': len(all_docs)}
 
             if page_num == 0:
                 meta        = response.get('meta') or response.get('metadata') or {}
@@ -533,8 +570,8 @@ async def archive_stream():
             yield sse('api_error', {'message': 'NYT API key is not configured on the server.'})
             return
 
-        month_list     = sorted(set(months))[:12]
-        terms, phrases = parse_query(query)
+        month_list     = sorted(set(months))
+        terms, phrases, excl_terms, excl_phrases = parse_query(query)
         total_months   = len(month_list)
         total_found    = 0
         start_time     = asyncio.get_running_loop().time()
@@ -589,7 +626,9 @@ async def archive_stream():
                         'progress':       progress_mid,
                     })
 
-                    matches      = [extract_article(d) for d in docs if doc_matches(d, terms, phrases, headlines_only)]
+                    matches      = [extract_article(d) for d in docs
+                                   if doc_matches(d, terms, phrases, excl_terms, excl_phrases,
+                                                  headlines_only)]
                     total_found += len(matches)
 
                     elapsed   = asyncio.get_running_loop().time() - start_time
