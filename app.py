@@ -43,45 +43,68 @@ def extract_article(doc: dict) -> dict:
         pub_date = pub_date.split('T')[0]
 
     return {
-        'headline': headline.strip(),
-        'abstract': (doc.get('abstract') or '').strip(),
-        'byline':   byline.strip(),
-        'section':        (doc.get('section_name')   or doc.get('news_desk') or '').strip(),
+        'headline':       headline.strip(),
+        'abstract':       (doc.get('abstract')        or '').strip(),
+        'lead_paragraph': (doc.get('lead_paragraph')  or '').strip(),
+        'byline':         byline.strip(),
+        'section':        (doc.get('section_name')    or doc.get('news_desk') or '').strip(),
         'pub_date':       pub_date,
         'url':            doc.get('web_url') or '',
     }
 
 
 def parse_query(query: str):
-    """Return (terms, phrases, excl_terms, excl_phrases) for AND-logic matching.
+    """Return (or_groups, excl_terms, excl_phrases).
+
+    or_groups: list of (terms, phrases) — doc must satisfy at least one group (OR logic).
+    excl_terms, excl_phrases: applied globally.
 
     Syntax:
-      word          – must contain word
-      "exact phrase" – must contain exact phrase
-      -word         – must NOT contain word
-      -"exact phrase" – must NOT contain phrase
+      word              – must contain word
+      "exact phrase"    – must contain exact phrase
+      -word             – must NOT contain word (global)
+      -"exact phrase"   – must NOT contain phrase (global)
+      OR                – separates alternatives (any one group must match)
+      AND, (, )         – ignored (terms are ANDed implicitly; parens for readability only)
+
+    Example: "trans" OR transgender -"trans-atlantic" -"trans-pacific"
     """
-    # Extract -"phrase" exclusions first so they don't bleed into phrase inclusions
+    # Extract global -"phrase" exclusions first
     excl_phrases = [p.lower() for p in re.findall(r'-"([^"]+)"', query)]
     remainder    = re.sub(r'-"[^"]+"', '', query)
-    # Remaining quoted strings are inclusion phrases
-    phrases      = [p.lower() for p in re.findall(r'"([^"]+)"', remainder)]
-    remainder    = re.sub(r'"[^"]+"', '', remainder)
-    # Bare tokens: -word = exclusion, word = inclusion
-    excl_terms, terms = [], []
-    for t in remainder.split():
-        if t.startswith('-') and len(t) > 1:
-            excl_terms.append(t[1:].lower())
-        elif t:
-            terms.append(t.lower())
-    return terms, phrases, excl_terms, excl_phrases
+
+    # Strip grouping syntax that users may carry over from other search tools
+    remainder = remainder.replace('(', ' ').replace(')', ' ')
+
+    # Split on standalone OR keyword
+    or_parts  = re.split(r'(?<!\S)OR(?!\S)', remainder, flags=re.IGNORECASE)
+
+    or_groups  = []
+    excl_terms = []
+
+    for part in or_parts:
+        part_phrases = [p.lower() for p in re.findall(r'"([^"]+)"', part)]
+        part_rest    = re.sub(r'"[^"]+"', '', part)
+        part_terms   = []
+        for t in part_rest.split():
+            if t.upper() == 'AND':        # explicit AND is implicit — skip it
+                continue
+            if t.startswith('-') and len(t) > 1:
+                excl_terms.append(t[1:].lower())
+            elif t:
+                part_terms.append(t.lower())
+        if part_terms or part_phrases:
+            or_groups.append((part_terms, part_phrases))
+
+    # Deduplicate while preserving order
+    excl_terms = list(dict.fromkeys(excl_terms))
+
+    return or_groups, excl_terms, excl_phrases
 
 
-def doc_matches(doc: dict, terms: list, phrases: list,
+def doc_matches(doc: dict, or_groups: list,
                 excl_terms: list = None, excl_phrases: list = None,
                 headlines_only: bool = False) -> bool:
-    if not terms and not phrases and not excl_terms and not excl_phrases:
-        return True
     headline = ''
     if isinstance(doc.get('headline'), dict):
         headline = doc['headline'].get('main') or ''
@@ -90,16 +113,27 @@ def doc_matches(doc: dict, terms: list, phrases: list,
     else:
         text = ' '.join([
             headline,
-            doc.get('abstract') or '',
-            doc.get('snippet')  or '',
+            doc.get('abstract')        or '',
+            doc.get('snippet')         or '',
+            doc.get('lead_paragraph')  or '',
         ]).lower()
     excl_terms   = excl_terms   or []
     excl_phrases = excl_phrases or []
-    return (
-        all(t in text for t in terms)    and
-        all(p in text for p in phrases)  and
-        not any(t in text for t in excl_terms)   and
-        not any(p in text for p in excl_phrases)
+
+    # Global exclusions always apply
+    if (any(re.search(r'\b' + re.escape(t) + r'\b', text) for t in excl_terms)
+            or any(p in text for p in excl_phrases)):
+        return False
+
+    # No inclusion groups means no filtering — pass everything
+    if not or_groups:
+        return True
+
+    # At least one OR group must fully match
+    return any(
+        all(re.search(r'\b' + re.escape(t) + r'\b', text) for t in terms)
+        and all(p in text for p in phrases)
+        for terms, phrases in or_groups
     )
 
 
@@ -475,6 +509,9 @@ async def search_page():
     begin_date     = request.args.get('begin_date', '').replace('-', '')
     end_date       = request.args.get('end_date',   '').replace('-', '')
     headlines_only = request.args.get('headlines_only', '') == '1'
+    sort_order     = request.args.get('sort', 'newest')
+    if sort_order not in ('newest', 'oldest', 'relevance'):
+        sort_order = 'newest'
 
     if not query:
         return {'error': 'query_required'}, 400
@@ -484,18 +521,36 @@ async def search_page():
     # Parse query upfront so we can build the right API query for headlines-only mode.
     # For headlines-only, strip exclusions from the API call — the API applies them
     # article-wide (too aggressive); doc_matches will enforce them at headline level.
-    terms, phrases, excl_terms, excl_phrases = parse_query(query)
+    or_groups, excl_terms, excl_phrases = parse_query(query)
     if headlines_only:
-        api_query = ' '.join([f'"{p}"' for p in phrases] + terms) or query
+        # Strip exclusions from the API query — doc_matches enforces them at headline level.
+        # Flatten all inclusion terms/phrases across OR groups for the API call.
+        inc_phrases = [p for _, phrases in or_groups for p in phrases]
+        inc_terms   = [t for terms, _ in or_groups for t in terms]
+        api_query   = ' '.join([f'"{p}"' for p in inc_phrases] + inc_terms) or query
     else:
-        api_query = query
+        # Reconstruct a clean API query from parsed groups so parentheses, AND keywords,
+        # and unmatched quotes in the raw input don't cause 0 results.
+        def _build_group(terms, phrases):
+            parts = [f'"{p}"' for p in phrases] + list(terms)
+            return ' '.join(parts)
+        if or_groups:
+            group_strs = [_build_group(t, p) for t, p in or_groups]
+            api_query  = ' OR '.join(f'({g})' for g in group_strs) if len(group_strs) > 1 else group_strs[0]
+            # Append exclusions so the API can pre-filter
+            for ep in excl_phrases:
+                api_query += f' -"{ep}"'
+            for et in excl_terms:
+                api_query += f' -{et}'
+        else:
+            api_query = query
 
     params = {
         'q':       api_query,
         'page':    page_num,
-        'sort':    'newest',
+        'sort':    sort_order,
         'api-key': API_KEY,
-        'fl':      'headline,abstract,byline,section_name,pub_date,web_url',
+        'fl':      'headline,abstract,lead_paragraph,snippet,byline,section_name,pub_date,web_url',
     }
     if begin_date:
         params['begin_date'] = begin_date
@@ -524,14 +579,16 @@ async def search_page():
 
             response = data.get('response') or {}
             all_docs = response.get('docs') or []
-            if headlines_only:
-                docs = [d for d in all_docs
-                        if doc_matches(d, terms, phrases, excl_terms, excl_phrases,
-                                       headlines_only=True)]
-            else:
-                docs = all_docs
+            docs = [d for d in all_docs
+                    if doc_matches(d, or_groups, excl_terms, excl_phrases,
+                                   headlines_only=headlines_only)]
             articles = [extract_article(d) for d in docs]
-            result   = {'articles': articles, 'page': page_num, 'raw_count': len(all_docs)}
+            result   = {
+                'articles':        articles,
+                'page':            page_num,
+                'raw_count':       len(all_docs),
+                'filtered_count':  len(docs),
+            }
 
             if page_num == 0:
                 meta        = response.get('meta') or response.get('metadata') or {}
@@ -571,7 +628,7 @@ async def archive_stream():
             return
 
         month_list     = sorted(set(months))
-        terms, phrases, excl_terms, excl_phrases = parse_query(query)
+        or_groups, excl_terms, excl_phrases = parse_query(query)
         total_months   = len(month_list)
         total_found    = 0
         start_time     = asyncio.get_running_loop().time()
@@ -627,7 +684,7 @@ async def archive_stream():
                     })
 
                     matches      = [extract_article(d) for d in docs
-                                   if doc_matches(d, terms, phrases, excl_terms, excl_phrases,
+                                   if doc_matches(d, or_groups, excl_terms, excl_phrases,
                                                   headlines_only)]
                     total_found += len(matches)
 

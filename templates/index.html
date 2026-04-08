@@ -173,11 +173,11 @@
           <div class="mb-3">
             <label class="form-label fw-semibold">Query</label>
             <input type="text" id="sQuery" class="form-control form-control-lg"
-                   placeholder='e.g.  trans -"trans-atlantic" -"trans-pacific"   "climate change" -policy'
+                   placeholder='e.g.  trans OR transgender -"trans-atlantic"   "climate change" OR "global warming" -policy'
                    maxlength="500" autocomplete="off">
             <div class="form-text">
-              Terms are ANDed. Quoted phrases for exact match. Prefix <code>-</code> to exclude: <code>-word</code> or <code>-"exact phrase"</code>.
-              Results sorted newest-first. Max 500 articles returned.
+              Use <code>OR</code> between alternatives. Terms within each group are ANDed. Quoted phrases for exact match. Prefix <code>-</code> to exclude globally: <code>-word</code> or <code>-"exact phrase"</code>.
+              Results sorted newest-first by default (toggle below). Max 500 articles returned.
             </div>
           </div>
 
@@ -189,11 +189,18 @@
               <span id="sFullTextHint" class="text-warning ms-1 small">— paste a cookie above to enable</span>
             </label>
           </div>
-          <div class="form-check mb-3">
+          <div class="form-check mb-1">
             <input class="form-check-input" type="checkbox" id="sHeadlinesOnly">
             <label class="form-check-label small" for="sHeadlinesOnly">
               Headlines only
               <span class="text-muted">(restrict search to article headlines — fewer but more precise results)</span>
+            </label>
+          </div>
+          <div class="form-check mb-3">
+            <input class="form-check-input" type="checkbox" id="sOldestFirst">
+            <label class="form-check-label small" for="sOldestFirst">
+              Oldest first
+              <span class="text-muted">(collect earliest articles first instead of most recent)</span>
             </label>
           </div>
 
@@ -218,9 +225,9 @@
               </div>
             </div>
             <div class="form-text mt-1">
-              Coverage: Jan 1, 1851 – present. Results are sorted <strong>newest-first</strong>, capped at 500 —
-              widening the date range reduces total hits but the 500 results you receive are always the most recent matches.
-              For comprehensive multi-year counts, use <strong>Archive Search</strong>.
+              Coverage: Jan 1, 1851 – present. Results capped at 500 — by default the 500 most recent matches;
+              toggle <em>Oldest first</em> above to get the 500 earliest instead.
+              For comprehensive multi-year coverage, use <strong>Archive Search</strong>.
             </div>
           </div>
 
@@ -247,15 +254,15 @@
           </div>
           <div class="row g-2">
             <div class="col-4">
-              <div class="stat-box">
+              <div class="stat-box green">
                 <div class="val" id="sFetched">0</div>
-                <div class="lbl">Fetched</div>
+                <div class="lbl">Matched</div>
               </div>
             </div>
             <div class="col-4">
               <div class="stat-box">
-                <div class="val" id="sTotal">—</div>
-                <div class="lbl">Total hits</div>
+                <div class="val" id="sTotal">0</div>
+                <div class="lbl">Scanned</div>
               </div>
             </div>
             <div class="col-4">
@@ -331,10 +338,10 @@
           <div class="mb-3">
             <label class="form-label fw-semibold">Query</label>
             <input type="text" id="aQuery" class="form-control form-control-lg"
-                   placeholder='e.g.  trans -"trans-atlantic" -"trans-pacific"   "Supreme Court" -opinion'
+                   placeholder='e.g.  trans OR transgender -"trans-atlantic"   "Supreme Court" OR "SCOTUS" -opinion'
                    maxlength="500" autocomplete="off">
             <div class="form-text">
-              Quoted phrases + individual terms, all must appear (AND logic). Prefix <code>-</code> to exclude: <code>-word</code> or <code>-"exact phrase"</code>.
+              Use <code>OR</code> between alternatives. Terms within each group are ANDed. Quoted phrases for exact match. Prefix <code>-</code> to exclude globally: <code>-word</code> or <code>-"exact phrase"</code>.
               Searches headline, abstract, and lead paragraph.
             </div>
           </div>
@@ -347,11 +354,18 @@
               <span id="aFullTextHint" class="text-warning ms-1 small">— paste a cookie above to enable</span>
             </label>
           </div>
-          <div class="form-check mb-3">
+          <div class="form-check mb-1">
             <input class="form-check-input" type="checkbox" id="aHeadlinesOnly">
             <label class="form-check-label small" for="aHeadlinesOnly">
               Headlines only
               <span class="text-muted">(restrict matching to article headlines)</span>
+            </label>
+          </div>
+          <div class="form-check mb-3">
+            <input class="form-check-input" type="checkbox" id="aOldestFirst">
+            <label class="form-check-label small" for="aOldestFirst">
+              Oldest first
+              <span class="text-muted">(process selected months from earliest to latest)</span>
             </label>
           </div>
 
@@ -481,8 +495,9 @@
 // ══════════════════════════════════════════════════════════════
 //  STATE
 // ══════════════════════════════════════════════════════════════
-let sArticles = [];   // article search results
+let sArticles = [];   // article search results (locally filtered)
 let aArticles = [];   // archive search results
+let sScanned  = 0;    // total raw API articles scanned (search tab)
 let sSrc = null;      // (unused — search tab now uses polling)
 let aSrc = null;      // EventSource for archive search
 let sCancelled = false;  // cancel flag for search polling
@@ -645,6 +660,7 @@ async function startSearch() {
   if (!query) { alert('Please enter a search query.'); return; }
 
   sArticles   = [];
+  sScanned    = 0;
   sCancelled  = false;
   clearInterval(sCountdown);
   if (sScrapeCtrl) { sScrapeCtrl.abort(); sScrapeCtrl = null; }
@@ -666,7 +682,7 @@ async function startSearch() {
   setText('sStepBadge', `Step 1 of ${wantFullText ? 2 : 1}`);
   setText('sStatus',  'Connecting…');
   setText('sFetched', '0');
-  setText('sTotal',   '—');
+  setText('sTotal',   '0');
   setText('sPages',   '—');
   setText('sETA',     '');
 
@@ -688,10 +704,12 @@ async function startSearch() {
   const begin         = document.getElementById('sBegin').value;
   const end           = document.getElementById('sEnd').value;
   const headlinesOnly = document.getElementById('sHeadlinesOnly')?.checked;
+  const oldestFirst   = document.getElementById('sOldestFirst')?.checked;
   const base  = `/api/search/page?q=${enc(query)}`
               + (begin         ? `&begin_date=${begin}` : '')
               + (end           ? `&end_date=${end}`     : '')
-              + (headlinesOnly ? `&headlines_only=1`    : '');
+              + (headlinesOnly ? `&headlines_only=1`    : '')
+              + (oldestFirst   ? `&sort=oldest`         : '');
 
   try {
     // ── Page 0: fetch metadata + first page ──────────────────
@@ -713,10 +731,11 @@ async function startSearch() {
     }
 
     const { total_hits, to_fetch, total_pages } = d0;
-    setText('sTotal',  fmt(total_hits));
+    sScanned += (d0.raw_count || 0);
+    setText('sTotal',  fmt(sScanned));
     setText('sPages',  `1 / ${total_pages}`);
-    const scanNote = headlinesOnly ? ' (scanning for headline matches…)' : `— fetching up to ${fmt(to_fetch)}`;
-    setText('sStatus', `Found ${fmt(total_hits)} ${scanNote}`);
+    const scanMode = headlinesOnly ? 'headline' : 'headline/abstract';
+    setText('sStatus', `API found ${fmt(total_hits)} full-text results — filtering to ${scanMode} matches…`);
     sArticles.push(...d0.articles);
     addRows('sTbody', d0.articles);
     setText('sFetched', fmt(sArticles.length));
@@ -752,17 +771,20 @@ async function startSearch() {
       if (sCancelled) return;
       if (!d.raw_count) break;  // API returned no docs — truly exhausted
 
+      sScanned += (d.raw_count || 0);
       if (d.articles?.length) {
         sArticles.push(...d.articles);
         addRows('sTbody', d.articles);
-        setText('sFetched', fmt(sArticles.length));
         if (wantFullText) enqueueScrape('s', d.articles, cookie);
       }
+      setText('sFetched', fmt(sArticles.length));
+      setText('sTotal',   fmt(sScanned));
       setText('sPages',   `${page + 1} / ${total_pages}`);
       setBar('s', Math.min((page + 1) / total_pages * 100, 99), false);
       const etaLeft = (total_pages - page - 1) * PAGE_DELAY;
       setText('sETA', etaLeft > 0 ? `~${fmtTime(Math.round(etaLeft))} remaining` : '');
-      if (headlinesOnly) setText('sStatus', `Scanned ${page + 1}/${total_pages} pages — ${fmt(sArticles.length)} headline matches so far…`);
+      const scanMode = headlinesOnly ? 'headline' : 'headline/abstract';
+      setText('sStatus', `Scanned ${page + 1}/${total_pages} pages — ${fmt(sArticles.length)} ${scanMode} matches so far…`);
     }
 
     if (!sCancelled) {
@@ -806,9 +828,10 @@ function waitForNextPage(page, totalPages, etaSeconds) {
 
 function finishSearch(count, totalHits) {
   setBar('s', 100, true);
-  setText('sStatus', `Phase 1 complete — ${fmt(count)} articles retrieved.`);
+  const scannedNote = sScanned > count ? ` (${fmt(sScanned)} scanned)` : '';
+  setText('sStatus', `Done — ${fmt(count)} matches found${scannedNote}.`);
   setText('sETA', '');
-  const note = totalHits > count ? ` (capped from ${fmt(totalHits)} total)` : '';
+  const note = totalHits > sScanned ? ` (API had ${fmt(totalHits)} full-text results)` : '';
   setText('sResSummary', `${fmt(count)} articles${note}`);
 
   if (count > 0) {
@@ -884,7 +907,8 @@ function startArchive() {
     hide('aScrapeCard');
   }
 
-  const months         = [...selectedMonths].sort();
+  const oldestFirstA   = document.getElementById('aOldestFirst')?.checked;
+  const months         = [...selectedMonths].sort(oldestFirstA ? undefined : (a, b) => b.localeCompare(a));
   const headlinesOnlyA = document.getElementById('aHeadlinesOnly')?.checked;
   const p = new URLSearchParams({ q: query });
   months.forEach(m => p.append('months', m));
@@ -1125,15 +1149,18 @@ function downloadCSV(tab) {
   const articles = tab === 's' ? sArticles : aArticles;
   if (!articles.length) return;
 
-  const hasFullText = articles.some(a => a.full_text !== undefined);
+  const hasFullText    = articles.some(a => a.full_text !== undefined);
+  const hasLeadPara    = articles.some(a => a.lead_paragraph);
   const headers = [
     'Headline', 'Abstract',
-    ...(hasFullText ? ['Full Text'] : []),
+    ...(hasLeadPara  ? ['Lead Paragraph'] : []),
+    ...(hasFullText  ? ['Full Text']      : []),
     'Byline', 'Section', 'Publication Date', 'URL',
   ];
   const rows = articles.map(a => [
     a.headline, a.abstract,
-    ...(hasFullText ? [a.full_text ?? ''] : []),
+    ...(hasLeadPara  ? [a.lead_paragraph ?? ''] : []),
+    ...(hasFullText  ? [a.full_text      ?? ''] : []),
     a.byline, a.section, a.pub_date, a.url,
   ]);
 
